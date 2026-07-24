@@ -584,6 +584,15 @@ defmodule AetherS3.Router do
           XML.error("NoSuchBucket", "The specified bucket does not exist.", conn.request_path)
         )
 
+      # The Authorize plug only saw the destination (the request path); the source
+      # arrives in a header, so it needs its own read check.
+      not AetherS3.Plug.Authorize.may_read_object?(
+        conn.assigns[:identity],
+        elem(source, 0),
+        elem(source, 1)
+      ) ->
+        send_xml(conn, 403, XML.error("AccessDenied", "Access denied.", conn.request_path))
+
       true ->
         {src_bucket, src_key} = source
 
