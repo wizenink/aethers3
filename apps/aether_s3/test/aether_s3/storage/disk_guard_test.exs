@@ -6,9 +6,24 @@ defmodule AetherS3.Storage.DiskGuardTest do
 
   @flag {DiskGuard, :writable}
 
+  # The guard measures :data_dir with `df`, and a dir it can't measure fails OPEN
+  # (writable? stays true). The configured value is relative, and test bodies run
+  # from the app dir while the app booted from the umbrella root — so it resolves
+  # to a path that does not exist here. Point the guard at a directory this test
+  # owns, so what's under test is the free-space comparison, not path resolution.
   setup do
-    on_exit(fn -> :persistent_term.put(@flag, true) end)
-    :ok
+    dir = Path.join(System.tmp_dir!(), "aether-disk-guard-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    prev_dir = Application.get_env(:aether_s3, :data_dir)
+    Application.put_env(:aether_s3, :data_dir, dir)
+
+    on_exit(fn ->
+      Application.put_env(:aether_s3, :data_dir, prev_dir)
+      File.rm_rf(dir)
+      :persistent_term.put(@flag, true)
+    end)
+
+    {:ok, dir: dir}
   end
 
   test "writable? defaults to true when the guard hasn't reported (disabled)" do
