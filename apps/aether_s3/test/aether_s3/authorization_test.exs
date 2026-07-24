@@ -248,6 +248,55 @@ defmodule AetherS3.AuthorizationTest do
 
   # --- helpers ---
 
+  describe "CopyObject authorizes the source, not just the destination" do
+    test "a user cannot copy out of a bucket they cannot read", ctx do
+      # Alice owns a private bucket with a secret in it.
+      seed_object(ctx)
+
+      # Bob owns a bucket of his own, so he is fully authorized on the DESTINATION.
+      bobs = "#{ctx.bucket}-bob"
+      assert req(:put, "/#{bobs}", ctx.bob).status == 200
+
+      resp =
+        req(:put, "/#{bobs}/stolen.txt", ctx.bob,
+          headers: [{"x-amz-copy-source", "/#{ctx.bucket}/o.txt"}]
+        )
+
+      assert resp.status == 403
+      # And nothing landed at the destination.
+      assert req(:get, "/#{bobs}/stolen.txt", ctx.bob).status == 404
+    end
+
+    test "the owner can still copy within their own bucket", ctx do
+      seed_object(ctx)
+
+      resp =
+        req(:put, "/#{ctx.bucket}/copy.txt", ctx.alice,
+          headers: [{"x-amz-copy-source", "/#{ctx.bucket}/o.txt"}]
+        )
+
+      assert resp.status == 200
+      assert req(:get, "/#{ctx.bucket}/copy.txt", ctx.alice).resp_body == "hello"
+    end
+
+    test "a public-read source can be copied by anyone who can write the destination", ctx do
+      seed_object(ctx)
+
+      assert req(:put, "/#{ctx.bucket}?acl", ctx.alice, headers: [{"x-amz-acl", "public-read"}]).status ==
+               200
+
+      bobs = "#{ctx.bucket}-bob2"
+      assert req(:put, "/#{bobs}", ctx.bob).status == 200
+
+      resp =
+        req(:put, "/#{bobs}/copy.txt", ctx.bob,
+          headers: [{"x-amz-copy-source", "/#{ctx.bucket}/o.txt"}]
+        )
+
+      assert resp.status == 200
+    end
+  end
+
   defp seed_object(ctx) do
     assert req(:put, "/#{ctx.bucket}", ctx.alice).status == 200
     assert req(:put, "/#{ctx.bucket}/o.txt", ctx.alice, body: "hello").status == 200

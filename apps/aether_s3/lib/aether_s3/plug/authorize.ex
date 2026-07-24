@@ -156,6 +156,23 @@ defmodule AetherS3.Plug.Authorize do
   @doc "The set of canned ACLs a client may request (used by the router)."
   def canned_acls, do: @canned_acls
 
+  @doc """
+  May `identity` read `bucket/key`?
+
+  Exposed for CopyObject, whose source is named in the `x-amz-copy-source` header
+  and so is invisible to `call/2` — that only authorizes `conn.path_info`, which
+  for a copy is the destination.
+
+  Same conventions as the request path: `require_auth` off bypasses, admin passes,
+  and a nonexistent source bucket is allowed through so the copy answers 404
+  NoSuchKey rather than leaking existence via a 403.
+  """
+  @spec may_read_object?(map() | atom(), String.t(), String.t()) :: boolean()
+  def may_read_object?(identity, bucket, key) do
+    not Application.get_env(:aether_s3, :require_auth, true) or
+      admin?(identity) or granted?(identity, bucket, key, :get)
+  end
+
   defp deny(conn) do
     conn
     |> put_resp_content_type("application/xml")
