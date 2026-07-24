@@ -103,11 +103,15 @@ defmodule AetherS3.Storage.Scrubber do
 
   # --- healing -------------------------------------------------------------
 
-  # Drop the bad local blob, then ask each other replica in turn to push its copy;
-  # accept the first one that actually verifies (a replica may be corrupt too).
+  # Quarantine the bad local blob, then ask each other replica in turn to push its
+  # copy; accept the first one that actually verifies (a replica may be corrupt
+  # too). On success the quarantined blob is dropped; on failure it is put back —
+  # a damaged copy is still better than none, and during an outage (or on the last
+  # node holding the object) it may be all there is.
   defp heal(bucket, key, meta, etag) do
     path = BlobStore.path(bucket, key)
-    File.rm(path)
+    quarantine = path <> ".corrupt"
+    quarantined? = File.exists?(path) and File.rename(path, quarantine) == :ok
 
     replicas =
       "#{bucket}/#{key}" |> RingServer.replicas() |> Enum.reject(&(&1 == Node.self()))
@@ -115,10 +119,18 @@ defmodule AetherS3.Storage.Scrubber do
     if Enum.any?(replicas, fn r ->
          pull_from(r, bucket, key, meta) == :ok and intact?(path, etag)
        end) do
+      if quarantined?, do: File.rm(quarantine)
       Logger.info("scrub: healed #{bucket}/#{key} from a replica")
       :healed
     else
-      Logger.error("scrub: UNRECOVERABLE #{bucket}/#{key} — no replica holds a good copy")
+      # Rename, not just recreate: a failed pull may have left a partial blob.
+      if quarantined?, do: File.rename(quarantine, path)
+
+      Logger.error(
+        "scrub: UNRECOVERABLE #{bucket}/#{key} — no replica holds a good copy; " <>
+          "keeping the damaged local blob"
+      )
+
       :unrecoverable
     end
   end

@@ -34,15 +34,19 @@ defmodule AetherS3.Storage.ScrubberTest do
     assert Scrubber.scrub_object(bucket, key, meta) == :ok
   end
 
-  test "a corrupted blob is detected and (no replica) unrecoverable; bad copy dropped",
+  test "a corrupted blob is detected and (no replica) unrecoverable; bad copy is KEPT",
        %{bucket: bucket, key: key} do
     {path, meta} = write_object(bucket, key, "original content")
     # Flip the bytes on disk without touching the metadata — pure bitrot.
     File.write!(path, "tampered content")
 
     assert Scrubber.scrub_object(bucket, key, meta) == :unrecoverable
-    # Heal removes the bad copy (single node here has no replica to pull from).
-    refute File.exists?(path)
+
+    # No replica can supply a verified copy, so the damaged blob is restored
+    # rather than dropped — here it is the only copy that exists.
+    assert File.exists?(path)
+    assert File.read!(path) == "tampered content"
+    refute File.exists?(path <> ".corrupt")
   end
 
   test "a missing blob for a held object is unrecoverable with no replica",
