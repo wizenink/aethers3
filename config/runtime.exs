@@ -85,6 +85,16 @@ end
 # sections that reference them are guarded on this presence check.
 aether_s3_present? = Code.ensure_loaded?(AetherS3.Config)
 
+# The optional TOML file is DECODED here but APPLIED at the bottom of this file,
+# so it keeps overriding the env-derived values. Decoding early lets the root
+# credential gate below see whether the file supplies root identities.
+toml_path = System.get_env("AETHER_CONFIG", "/etc/aether_s3/config.toml")
+
+toml =
+  if aether_s3_present? and File.exists?(toml_path), do: Toml.decode_file!(toml_path)
+
+toml_root_identities = toml && AetherS3.Config.root_identities_from_toml(toml)
+
 # Runtime configuration — evaluated on every boot (dev, test, prod releases).
 # A single S3 credential pair. Override via env vars in real deployments.
 config :aether_s3, :credentials, %{
@@ -94,11 +104,36 @@ config :aether_s3, :credentials, %{
 
 # Config-seeded root identity: an always-present admin so a fresh cluster is
 # usable before any keys are minted. The secret lives in config (host-protected),
-# not in the encrypted Khepri store.
+# not in the encrypted Khepri store. The defaults below are dev-only and public
+# (they're in this file, in git), so prod has to set them explicitly.
+root_access_key = System.get_env("AETHER_ROOT_ACCESS_KEY")
+root_secret_key = System.get_env("AETHER_ROOT_SECRET_KEY")
+
+# Only meaningful when auth is on: with AETHER_REQUIRE_AUTH=false the whole
+# security layer is disabled, so the seeded root credential is inert and there is
+# nothing for these keys to protect (that mode is dev-only by its own nature).
+require_auth? = System.get_env("AETHER_REQUIRE_AUTH", "true") == "true"
+
+if config_env() == :prod and aether_s3_present? and require_auth? and
+     is_nil(toml_root_identities) and
+     (is_nil(root_access_key) or is_nil(root_secret_key)) do
+  raise """
+  AETHER_ROOT_ACCESS_KEY and AETHER_ROOT_SECRET_KEY must both be set in prod.
+
+  They seed the built-in root admin identity. Without them this release would
+  boot with the well-known development credential (AKIAEXAMPLE/devsecret),
+  granting admin access to anyone who can reach the S3 port.
+
+  Generate a secret with:  openssl rand -base64 24
+
+  (A `[[root_identities]]` section in #{toml_path} satisfies this too.)
+  """
+end
+
 config :aether_s3, :root_identities, [
   %{
-    access_key: System.get_env("AETHER_ROOT_ACCESS_KEY", "AKIAEXAMPLE"),
-    secret: System.get_env("AETHER_ROOT_SECRET_KEY", "devsecret"),
+    access_key: root_access_key || "AKIAEXAMPLE",
+    secret: root_secret_key || "devsecret",
     user: "root",
     admin: true
   }
@@ -298,11 +333,7 @@ end
 # its values override the env-derived ones. Absent file -> no-op (dev/test).
 # Node name & cookie are BEAM-level (rel/vm.args.eex, RELEASE_* / ~/.erlang.cookie),
 # not application config, so they are NOT set here.
-toml_path = System.get_env("AETHER_CONFIG", "/etc/aether_s3/config.toml")
-
-if aether_s3_present? and File.exists?(toml_path) do
-  toml = Toml.decode_file!(toml_path)
-
+if toml do
   # The unit/type conversions live in AetherS3.Config (tested); here we just apply
   # whatever keys the file set. Seconds→ms, "quorum"→:quorum, etc. happen there.
   for {key, value} <- AetherS3.Config.app_config_from_toml(toml) do
@@ -311,8 +342,8 @@ if aether_s3_present? and File.exists?(toml_path) do
 
   if v = toml["log_level"], do: config(:logger, level: AetherS3.Config.log_level(v))
 
-  if roots = AetherS3.Config.root_identities_from_toml(toml),
-    do: config(:aether_s3, :root_identities, roots)
+  if toml_root_identities,
+    do: config(:aether_s3, :root_identities, toml_root_identities)
 
   if topologies = AetherS3.Config.topology_from_toml(toml),
     do: config(:libcluster, topologies: topologies)
