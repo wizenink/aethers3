@@ -11,9 +11,19 @@ defmodule AetherS3.MixProject do
       lockfile: "../../mix.lock",
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
-      deps: deps()
+      deps: deps(),
+      aliases: aliases()
     ]
   end
+
+  # For `mix test` run from inside this app, where :data_dir resolves against this
+  # directory rather than the umbrella root. See the root mix.exs for why the test
+  # data dir can't be reused across runs.
+  defp aliases do
+    [test: [&clean_test_data/1, "test"]]
+  end
+
+  defp clean_test_data(_args), do: File.rm_rf!("tmp/test_data")
 
   # Run "mix help compile.app" to learn about applications.
   def application do

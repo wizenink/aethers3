@@ -51,8 +51,20 @@ defmodule AetherS3.Umbrella.MixProject do
   # dep (horus 0.4.0 lists :erts in its .app `applications`, which `mix release`
   # can't bundle). We compile first, strip the bogus :erts entry, then assemble.
   defp aliases do
-    [rel: ["compile", &patch_horus/1, "release aether_s3 --overwrite"]]
+    [
+      rel: ["compile", &patch_horus/1, "release aether_s3 --overwrite"],
+      # The test data dir holds a Ra/Khepri log that is NOT safe to reuse across
+      # runs: a VM killed mid-write (a piped `mix test | head`, a cancelled run,
+      # a crashed node) leaves it corrupt, and every later run then fails at boot
+      # with :corrupt_log — surfacing as a suite-wide wall of 403s, because every
+      # control-plane read dies. Start each run from an empty dir.
+      test: [&clean_test_data/1, "test"]
+    ]
   end
+
+  # Mirrors :data_dir for the test env (see config/config.exs), resolved against
+  # the cwd the same way the running app resolves it.
+  defp clean_test_data(_args), do: File.rm_rf!("tmp/test_data")
 
   defp patch_horus(_args) do
     app = Path.join([Mix.Project.build_path(), "lib", "horus", "ebin", "horus.app"])
