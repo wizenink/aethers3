@@ -88,8 +88,10 @@ defmodule AetherS3.Replication.Coordinator do
     {:ok, [{node, bucket, key, size}]}
   end
 
-  # Publish a staged blob as the object at bucket/key: atomic rename to final,
-  # stamp meta, replicate to W replicas synchronously (rest in the background).
+  # Publish a staged blob as the object at bucket/key: replicate to W replicas
+  # synchronously (peers read the staging file directly), then atomically rename
+  # it into place — so a write that can't reach W leaves the previous version
+  # untouched. The rest of the replicas are filled in in the background.
   # Concurrent writes of the same key each stage their own temp then rename —
   # last writer wins, never an interleaved/corrupt blob; a crash leaves an orphan
   # temp, not a half-written final. W resolves against the replication factor
@@ -97,7 +99,6 @@ defmodule AetherS3.Replication.Coordinator do
   # Returns {:ok, etag, last_modified} | {:error, :insufficient_replicas}.
   defp publish(bucket, key, staged, final, size, etag, content_type) do
     replicas = RingServer.replicas("#{bucket}/#{key}")
-    :ok = File.rename(staged, final)
     last_modified = DateTime.utc_now()
 
     meta = %{
@@ -111,28 +112,44 @@ defmodule AetherS3.Replication.Coordinator do
     rf = Application.get_env(:aether_s3, :replication_factor, 3)
     w = resolve_w(rf, Application.get_env(:aether_s3, :write_quorum, 1))
 
-    case sync_replicate(replicas, w, bucket, key, final, meta) do
+    local? = Node.self() in replicas
+    remote = Enum.reject(replicas, &(&1 == Node.self()))
+
+    # Our own copy is already on disk (staged) and can always be committed, so it
+    # counts toward W — the rest have to come from peers.
+    needed = if local?, do: w - 1, else: w
+
+    case sync_replicate(remote, needed, bucket, key, staged, meta) do
       {:ok, succeeded} ->
-        Logger.info(
-          "stored #{bucket}/#{key} (#{size}B etag=#{etag}) W=#{w} → #{inspect(succeeded)}"
-        )
+        if local? do
+          :ok = File.rename(staged, final)
+          ObjectMeta.put(bucket, key, meta)
+        end
+
+        acked = if local?, do: [Node.self() | succeeded], else: succeeded
+
+        Logger.info("stored #{bucket}/#{key} (#{size}B etag=#{etag}) W=#{w} → #{inspect(acked)}")
 
         emit_put(bucket, size, "ok")
 
         Task.start(
           AetherS3.Tracing.bind(fn ->
-            Enum.each(replicas -- succeeded, fn t ->
-              replicate_to(t, bucket, key, final, meta)
+            # Whichever copy still exists: `final` once we published it here,
+            # otherwise the staging file, which we then reclaim.
+            source = if local?, do: final, else: staged
+
+            Enum.each(remote -- succeeded, fn t ->
+              push_blob(t, bucket, key, meta, source)
             end)
 
-            unless Node.self() in replicas, do: File.rm(final)
+            unless local?, do: File.rm(staged)
           end)
         )
 
         {:ok, etag, last_modified}
 
       {:error, :insufficient_replicas} ->
-        unless Node.self() in replicas, do: File.rm(final)
+        File.rm(staged)
         emit_put(bucket, 0, "insufficient_replicas")
         {:error, :insufficient_replicas}
     end
@@ -151,16 +168,24 @@ defmodule AetherS3.Replication.Coordinator do
     end
   end
 
-  # Replicate in HRW order until W replicas ack, tolerating individual failures.
-  # Returns {:ok, acked_nodes} if at least W succeeded, else :insufficient_replicas.
-  defp sync_replicate(replicas, w, bucket, key, staged, meta) do
+  # Push the staged blob to PEER replicas in HRW order until `needed` of them ack,
+  # tolerating individual failures. `needed <= 0` means this node's own copy
+  # already satisfies W, so no peer has to ack synchronously (the default W=1
+  # case) — the remaining replicas are filled in by the caller's background task.
+  # Returns {:ok, acked_nodes} if enough succeeded, else :insufficient_replicas.
+  defp sync_replicate(_replicas, needed, _bucket, _key, _staged, _meta) when needed <= 0,
+    do: {:ok, []}
+
+  defp sync_replicate(replicas, needed, bucket, key, staged, meta) do
     succeeded =
       Enum.reduce_while(replicas, [], fn node, acc ->
-        acc = if replicate_to(node, bucket, key, staged, meta) == :ok, do: [node | acc], else: acc
-        if length(acc) >= w, do: {:halt, acc}, else: {:cont, acc}
+        acc =
+          if push_blob(node, bucket, key, meta, staged) == :ok, do: [node | acc], else: acc
+
+        if length(acc) >= needed, do: {:halt, acc}, else: {:cont, acc}
       end)
 
-    if length(succeeded) >= w, do: {:ok, succeeded}, else: {:error, :insufficient_replicas}
+    if length(succeeded) >= needed, do: {:ok, succeeded}, else: {:error, :insufficient_replicas}
   end
 
   defp rand_token, do: Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
@@ -188,12 +213,18 @@ defmodule AetherS3.Replication.Coordinator do
     end
   end
 
-  def push_blob(target, bucket, key, meta) do
+  @doc """
+  Stream this node's copy of `bucket/key` to `target` and commit its metadata
+  there. `source` is the local file to read, defaulting to the published blob
+  path; `publish/7` passes its staging path, since it replicates before it
+  publishes.
+  """
+  def push_blob(target, bucket, key, meta, source \\ nil) do
     AetherS3.Tracing.span(
       "replica.push_blob",
       %{"peer.node": to_string(target), bytes: meta.size},
       fn ->
-        staged = BlobStore.path(bucket, key)
+        staged = source || BlobStore.path(bucket, key)
         # unique per-push token so the target stages to its own temp file; concurrent
         # pushes to the same key can't interleave (each renames atomically on finish).
         token = rand_token()
@@ -231,7 +262,9 @@ defmodule AetherS3.Replication.Coordinator do
     Enum.find_value(replicas, :not_found, fn node ->
       case get_meta_from(node, bucket, key) do
         {:ok, meta} -> {:ok, meta, node}
-        :not_found -> nil
+        # Absent and unreachable both just mean "ask the next replica" here;
+        # only locate_repair/2 needs to tell them apart.
+        _ -> nil
       end
     end)
   end
@@ -411,12 +444,6 @@ defmodule AetherS3.Replication.Coordinator do
   rescue
     _ -> :ok
   end
-
-  defp replicate_to(target, bucket, key, _staged, meta) when target == node() do
-    ObjectMeta.put(bucket, key, meta)
-  end
-
-  defp replicate_to(target, bucket, key, _staged, meta), do: push_blob(target, bucket, key, meta)
 
   defp get_meta_from(node, bucket, key) when node == node() do
     ObjectMeta.get(bucket, key)
