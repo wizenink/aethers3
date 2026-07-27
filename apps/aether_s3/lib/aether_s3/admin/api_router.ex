@@ -25,6 +25,7 @@ defmodule AetherS3.Admin.ApiRouter do
   use Plug.Router
   alias AetherS3.ControlPlane.Store, as: ControlPlane
   alias AetherS3.Auth.SecretBox
+  alias AetherS3.S3.BucketName
 
   plug(:require_token)
   plug(:match)
@@ -111,7 +112,7 @@ defmodule AetherS3.Admin.ApiRouter do
     case read_json(conn) do
       {:ok, %{"name" => name}, conn} ->
         cond do
-          not valid_bucket_name?(name) ->
+          not BucketName.valid?(name) ->
             json(conn, 400, %{error: "invalid bucket name"})
 
           ControlPlane.bucket_exists?(name) ->
@@ -203,15 +204,6 @@ defmodule AetherS3.Admin.ApiRouter do
         {:error, :no_master_key}
     end
   end
-
-  # S3 DNS-style bucket naming: 3–63 chars, lowercase alnum / hyphen / dot,
-  # must start and end alphanumeric. Conservative on the create path (the S3 PUT
-  # route is permissive; the console shouldn't mint names clients can't address).
-  defp valid_bucket_name?(name) when is_binary(name) do
-    String.length(name) in 3..63 and name =~ ~r/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/
-  end
-
-  defp valid_bucket_name?(_), do: false
 
   defp reply_204(conn, :ok), do: send_resp(conn, 204, "")
   defp reply_204(conn, {:error, :unavailable}), do: unavailable(conn)

@@ -60,9 +60,9 @@ wait_log() {
 
 sorted_csv() { tr ' ' '\n' | grep . | sort | paste -sd, -; }
 
-# HRW replica node-names for rb/<key>, sorted+comma-joined.
+# HRW replica node-names for rebalb/<key>, sorted+comma-joined.
 hrw_of() {
-  rpc_on 1 "AetherS3.Cluster.RingServer.replicas(\"rb/$1\") |> Enum.join(\" \") |> IO.puts()" | sorted_csv
+  rpc_on 1 "AetherS3.Cluster.RingServer.replicas(\"rebalb/$1\") |> Enum.join(\" \") |> IO.puts()" | sorted_csv
 }
 
 # Cache each node's held keys (one rpc per node) into KEYS_<n> as an inspected list
@@ -74,7 +74,7 @@ refresh_keys() {
   done
 }
 
-# Nodes (from the KEYS_<n> caches) that hold rb/<key>, sorted+comma-joined. The
+# Nodes (from the KEYS_<n> caches) that hold rebalb/<key>, sorted+comma-joined. The
 # quoted form ("k1") in the inspected list avoids prefix false-matches (k1 vs k10).
 holders_of() {
   local key="$1" out="" n var
@@ -92,14 +92,14 @@ sleep 5
 IP1="$(ip_of 1)"
 
 log "create bucket + write regular objects and multipart (meta-only manifest) objects..."
-for _ in $(seq 1 30); do awsd "$IP1" s3 mb s3://rb >/dev/null 2>&1 && break; sleep 1; done
-awsd "$IP1" s3api head-bucket --bucket rb >/dev/null 2>&1 || fail "bucket not created"
+for _ in $(seq 1 30); do awsd "$IP1" s3 mb s3://rebalb >/dev/null 2>&1 && break; sleep 1; done
+awsd "$IP1" s3api head-bucket --bucket rebalb >/dev/null 2>&1 || fail "bucket not created"
 mkdir "$WORKDIR/objs"
 for i in $(seq 1 8); do printf "obj%d" "$i" > "$WORKDIR/objs/k$i"; done
-awsd "$IP1" s3 cp /data/objs s3://rb/ --recursive >/dev/null
+awsd "$IP1" s3 cp /data/objs s3://rebalb/ --recursive >/dev/null
 # >8MB triggers aws-cli multipart -> completed object stored as a meta-only manifest.
 head -c 9437184 /dev/urandom > "$WORKDIR/big"
-for i in 0 1 2; do awsd "$IP1" s3 cp /data/big "s3://rb/big$i" >/dev/null; done
+for i in 0 1 2; do awsd "$IP1" s3 cp /data/big "s3://rebalb/big$i" >/dev/null; done
 sleep 2
 
 log "add nodes 4 and 5 — ring reshuffles..."

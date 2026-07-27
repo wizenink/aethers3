@@ -108,11 +108,11 @@ log "majority entry node=$MAJ_NODE ($MAJ_IP); minority entry node=$MIN_NODE ($MI
 
 # --- baseline (healthy) ----------------------------------------------------
 log "baseline: bucket + object, readable across the cluster..."
-for _ in $(seq 1 30); do awsd "$MAJ_IP" s3 mb s3://sb >/dev/null 2>&1 && break; sleep 1; done
-awsd "$MAJ_IP" s3api head-bucket --bucket sb >/dev/null 2>&1 || fail "baseline bucket not created"
+for _ in $(seq 1 30); do awsd "$MAJ_IP" s3 mb s3://splitb >/dev/null 2>&1 && break; sleep 1; done
+awsd "$MAJ_IP" s3api head-bucket --bucket splitb >/dev/null 2>&1 || fail "baseline bucket not created"
 printf 'v0' > "$WORKDIR/v0"
-awsd "$MAJ_IP" s3 cp /data/v0 s3://sb/k >/dev/null
-awsd "$MIN_IP" s3 cp s3://sb/k /data/v0.out >/dev/null
+awsd "$MAJ_IP" s3 cp /data/v0 s3://splitb/k >/dev/null
+awsd "$MIN_IP" s3 cp s3://splitb/k /data/v0.out >/dev/null
 cmp -s "$WORKDIR/v0" "$WORKDIR/v0.out" || fail "baseline object not readable on the minority side"
 
 # --- PARTITION -------------------------------------------------------------
@@ -138,10 +138,10 @@ fi
 # Theory 2: divergent writes to the SAME key on both sides (W=1).
 log "Theory 2: divergent writes (minority then, later, majority -> LWW winner = majority)..."
 printf 'vMIN' > "$WORKDIR/vmin"
-awsd "$MIN_IP" s3 cp /data/vmin s3://sb/k >/dev/null || fail "minority write failed (W=1 should allow it)"
+awsd "$MIN_IP" s3 cp /data/vmin s3://splitb/k >/dev/null || fail "minority write failed (W=1 should allow it)"
 sleep 2
 printf 'vMAJ' > "$WORKDIR/vmaj"
-awsd "$MAJ_IP" s3 cp /data/vmaj s3://sb/k >/dev/null || fail "majority write failed"
+awsd "$MAJ_IP" s3 cp /data/vmaj s3://splitb/k >/dev/null || fail "majority write failed"
 
 # --- HEAL ------------------------------------------------------------------
 log "healing partition..."
@@ -169,8 +169,8 @@ awsd "$MIN_IP" s3api head-bucket --bucket majonly >/dev/null 2>&1 || fail "minor
 # pushing a stale copy over the winner). We assert vMAJ so that regression can't hide.
 log "Theory 2: divergent writes converge to the later write (vMAJ) on both sides..."
 for _ in $(seq 1 40); do
-  awsd "$MIN_IP" s3 cp s3://sb/k /data/k.min >/dev/null 2>&1 || true
-  awsd "$MAJ_IP" s3 cp s3://sb/k /data/k.maj >/dev/null 2>&1 || true
+  awsd "$MIN_IP" s3 cp s3://splitb/k /data/k.min >/dev/null 2>&1 || true
+  awsd "$MAJ_IP" s3 cp s3://splitb/k /data/k.maj >/dev/null 2>&1 || true
   [ -s "$WORKDIR/k.min" ] && cmp -s "$WORKDIR/k.min" "$WORKDIR/k.maj" &&
     [ "$(cat "$WORKDIR/k.min")" = vMAJ ] && break
   sleep 1

@@ -581,4 +581,31 @@ defmodule AetherS3.RouterTest do
       assert resp.resp_body =~ "NoSuchKey"
     end
   end
+
+  describe "bucket names" do
+    test "a path-traversing bucket segment is rejected before it reaches storage" do
+      for name <- ["..", "."] do
+        resp = conn(:put, "/#{name}/key", "x") |> call()
+        assert resp.status == 400
+        assert resp.resp_body =~ "InvalidBucketName"
+      end
+
+      # The exact path such a write would have landed on — one level above the
+      # blob tree — was never created.
+      refute File.exists?(AetherS3.Storage.BlobStore.path("..", "key"))
+    end
+
+    test "creating a bucket with an invalid name is 400" do
+      for name <- ["ab", "UPPER", "-leading", "trailing-", String.duplicate("x", 64)] do
+        resp = conn(:put, "/#{name}", "") |> call()
+        assert resp.status == 400, "expected #{name} to be rejected"
+        assert resp.resp_body =~ "InvalidBucketName"
+      end
+    end
+
+    test "a valid name is still accepted" do
+      n = System.unique_integer([:positive])
+      assert conn(:put, "/valid-name-#{n}", "") |> call() |> Map.get(:status) == 200
+    end
+  end
 end

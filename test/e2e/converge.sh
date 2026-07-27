@@ -83,9 +83,9 @@ wait_members() {
 
 sorted_csv() { tr ' ' '\n' | grep . | sort | paste -sd, -; }
 
-# HRW replica node-names for rb/<key> under the CURRENT membership, sorted+joined.
+# HRW replica node-names for convb/<key> under the CURRENT membership, sorted+joined.
 hrw_of() {
-  rpc_on 1 "AetherS3.Cluster.RingServer.replicas(\"rb/$1\") |> Enum.join(\" \") |> IO.puts()" | sorted_csv
+  rpc_on 1 "AetherS3.Cluster.RingServer.replicas(\"convb/$1\") |> Enum.join(\" \") |> IO.puts()" | sorted_csv
 }
 
 # Cache each live node's held keys (one rpc/node) into KEYS_<n> as an inspected
@@ -97,7 +97,7 @@ refresh_keys() {
   done
 }
 
-# Nodes (from the KEYS_<n> caches) that hold rb/<key>, sorted+joined. The quoted
+# Nodes (from the KEYS_<n> caches) that hold convb/<key>, sorted+joined. The quoted
 # form ("k1") in the inspected list avoids prefix false-matches (k1 vs k10).
 holders_of() {
   local key="$1" out="" n var
@@ -123,11 +123,11 @@ sleep 5
 IP1="$(ip_of 1)"
 
 log "create bucket + write ${PROBES// /, } ..."
-for _ in $(seq 1 30); do awsd "$IP1" s3 mb s3://rb >/dev/null 2>&1 && break; sleep 1; done
-awsd "$IP1" s3api head-bucket --bucket rb >/dev/null 2>&1 || fail "bucket not created"
+for _ in $(seq 1 30); do awsd "$IP1" s3 mb s3://convb >/dev/null 2>&1 && break; sleep 1; done
+awsd "$IP1" s3api head-bucket --bucket convb >/dev/null 2>&1 || fail "bucket not created"
 mkdir "$WORKDIR/objs"
 for key in $PROBES; do printf "payload-%s" "$key" > "$WORKDIR/objs/$key"; done
-awsd "$IP1" s3 cp /data/objs s3://rb/ --recursive >/dev/null
+awsd "$IP1" s3 cp /data/objs s3://convb/ --recursive >/dev/null
 sleep 2
 
 # Snapshot the original (5-node) placement, then pick the probes the victim owns —

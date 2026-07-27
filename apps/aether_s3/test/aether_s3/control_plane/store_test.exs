@@ -73,4 +73,46 @@ defmodule AetherS3.ControlPlane.StoreTest do
     assert Store.get_key("AKIA_DU1_#{n}") == nil
     assert Store.get_key("AKIA_DU2_#{n}") == nil
   end
+
+  test "creating an existing bucket is a no-op and preserves owner + grants" do
+    n = System.unique_integer([:positive])
+    bucket = "idem-#{n}"
+    grants = [%{grantee: :everyone, permission: :get}]
+
+    :ok = Store.create_bucket(bucket, "alice")
+    :ok = Store.set_bucket_grants(bucket, grants)
+    :ok = Store.set_scoped_grants(bucket, "photos/*", grants)
+
+    # An idempotent re-create (what PUT /bucket on an existing name sends) must
+    # not reset the record.
+    :ok = Store.create_bucket(bucket, "mallory")
+
+    record = Store.get_bucket(bucket)
+    assert record.owner == "alice"
+    assert record.grants == grants
+    assert [%{scope: "photos/*", grants: ^grants}] = record.scoped_grants
+  end
+
+  test "a key deleted elsewhere stops resolving once its cache entry expires" do
+    n = System.unique_integer([:positive])
+    ak = "AKIA_REVOKE_#{n}"
+
+    prev_ttl = Application.get_env(:aether_s3, :cp_cache_ttl_ms)
+    Application.put_env(:aether_s3, :cp_cache_ttl_ms, 20)
+    on_exit(fn -> Application.put_env(:aether_s3, :cp_cache_ttl_ms, prev_ttl) end)
+
+    :ok = Store.put_key(ak, "alice", "enc")
+    assert %{user: "alice"} = Store.get_key(ak)
+
+    # Delete straight from Khepri, bypassing Store.delete_key's local cache
+    # invalidation — this is what a revocation performed on ANOTHER node looks
+    # like from here: the entry is cached and simply goes absent underneath it.
+    :ok = :khepri.delete(:khepri, [:keys, ak], %{timeout: 5_000})
+
+    # Past the TTL the entry is re-read. An absent node has to read as absent; if
+    # it were mistaken for a failed lookup the cache would serve the stale
+    # credential indefinitely, and the revoked key would keep authenticating.
+    Process.sleep(40)
+    assert Store.get_key(ak) == nil
+  end
 end

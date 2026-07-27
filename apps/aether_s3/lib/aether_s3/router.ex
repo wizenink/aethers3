@@ -13,6 +13,7 @@ defmodule AetherS3.Router do
   alias AetherS3.Replication.Coordinator
 
   plug(AetherS3.Plug.ReservedBucket)
+  plug(AetherS3.Plug.BucketName)
   plug(AetherS3.Plug.SigV4)
   plug(AetherS3.Plug.Authorize)
   plug(:match)
@@ -34,19 +35,33 @@ defmodule AetherS3.Router do
 
       respond_set_grants(conn, result)
     else
-      case ControlPlane.create_bucket(bucket, owner_of(conn.assigns[:identity])) do
-        :ok ->
-          # Honor any ACL grant supplied at create time (x-amz-acl / x-amz-grant-*).
-          case acl_grants(conn) do
-            [] -> :ok
-            grants -> ControlPlane.set_bucket_grants(bucket, grants)
-          end
-
-          send_resp(conn, 200, "")
-
-        {:error, :unavailable} ->
-          unavailable(conn)
+      # Names are only enforced on creation, so buckets predating the rule stay
+      # addressable (the BucketName plug still rejects path-unsafe ones).
+      if AetherS3.S3.BucketName.valid?(bucket) do
+        create_bucket(conn, bucket)
+      else
+        send_xml(
+          conn,
+          400,
+          XML.error("InvalidBucketName", "The specified bucket is not valid.", conn.request_path)
+        )
       end
+    end
+  end
+
+  defp create_bucket(conn, bucket) do
+    case ControlPlane.create_bucket(bucket, owner_of(conn.assigns[:identity])) do
+      :ok ->
+        # Honor any ACL grant supplied at create time (x-amz-acl / x-amz-grant-*).
+        case acl_grants(conn) do
+          [] -> :ok
+          grants -> ControlPlane.set_bucket_grants(bucket, grants)
+        end
+
+        send_resp(conn, 200, "")
+
+      {:error, :unavailable} ->
+        unavailable(conn)
     end
   end
 
