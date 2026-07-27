@@ -12,6 +12,18 @@ defmodule AetherS3.ControlPlane.Store do
 
   @impl AetherS3.ControlPlane
   def create_bucket(name, owner) do
+    # Creating an existing bucket is a no-op, as in S3. Writing a fresh record
+    # would reset its owner and wipe every grant and scoped grant — and the S3
+    # route sends an idempotent re-PUT straight here. Read past the cache: a
+    # stale nil would clobber a real bucket.
+    case cp_fetch([:buckets, name]) do
+      {:ok, nil} -> put_new_bucket(name, owner)
+      {:ok, _existing} -> :ok
+      :error -> {:error, :unavailable}
+    end
+  end
+
+  defp put_new_bucket(name, owner) do
     result =
       cp_put([:buckets, name], %{
         created_at: DateTime.utc_now(),
@@ -243,6 +255,11 @@ defmodule AetherS3.ControlPlane.Store do
     case :khepri.get(@store, path, read_opts()) do
       {:ok, data} when is_map(data) -> {:ok, data}
       {:ok, _} -> {:ok, nil}
+      # Khepri reports an absent node as an error. It is a definitive answer, not
+      # a failed read, and the two must not be conflated: the cache serves the
+      # last known-good value on a failed read, so a deleted bucket or revoked
+      # key would otherwise stay live in cache indefinitely.
+      {:error, {:khepri, :node_not_found, _}} -> {:ok, nil}
       {:error, _} -> :error
     end
   end

@@ -77,16 +77,16 @@ sleep 5
 IP1="$(ip_of 1)"
 
 log "create bucket..."
-for _ in $(seq 1 30); do awsd "$IP1" s3 mb s3://rp >/dev/null 2>&1 && break; sleep 1; done
-awsd "$IP1" s3api head-bucket --bucket rp >/dev/null 2>&1 || fail "bucket not created"
+for _ in $(seq 1 30); do awsd "$IP1" s3 mb s3://reapb >/dev/null 2>&1 && break; sleep 1; done
+awsd "$IP1" s3api head-bucket --bucket reapb >/dev/null 2>&1 || fail "bucket not created"
 
 log "start a multipart upload + one part, but never complete it..."
-UPLOAD_ID="$(awsd "$IP1" s3api create-multipart-upload --bucket rp --key abandoned \
+UPLOAD_ID="$(awsd "$IP1" s3api create-multipart-upload --bucket reapb --key abandoned \
   --query UploadId --output text)"
 [ -n "$UPLOAD_ID" ] || fail "no UploadId returned"
 log "  upload id: $UPLOAD_ID"
 head -c 6291456 /dev/urandom > "$WORKDIR/part1"   # 6MB (>5MB min part)
-awsd "$IP1" s3api upload-part --bucket rp --key abandoned --part-number 1 \
+awsd "$IP1" s3api upload-part --bucket reapb --key abandoned --part-number 1 \
   --upload-id "$UPLOAD_ID" --body /data/part1 >/dev/null
 
 has_upload "$UPLOAD_ID" || fail "upload's __mpu__ objects not present after upload-part"
