@@ -11,6 +11,7 @@ defmodule AetherS3.Router do
   alias AetherS3.ControlPlane.Store, as: ControlPlane
   alias AetherS3.Storage.Multipart
   alias AetherS3.Replication.Coordinator
+  alias AetherS3.Lambda
 
   plug(AetherS3.Plug.ReservedBucket)
   plug(AetherS3.Plug.BucketName)
@@ -203,11 +204,72 @@ defmodule AetherS3.Router do
     bucket = conn.params["bucket"]
     key = Enum.join(conn.params["key"], "/")
 
-    if Map.has_key?(conn.query_params, "acl") do
-      # Read this object's ACL (scope = exact key).
-      acl_xml(conn, bucket, key)
-    else
-      get_object(conn, bucket, key)
+    cond do
+      Map.has_key?(conn.query_params, "acl") ->
+        # Read this object's ACL (scope = exact key).
+        acl_xml(conn, bucket, key)
+
+      name = conn.query_params["transform"] ->
+        # Object-Lambda: stream the object through an operator-registered transform.
+        transform_object(conn, bucket, key, name)
+
+      true ->
+        get_object(conn, bucket, key)
+    end
+  end
+
+  # Stream an object through a registered transform (see AetherS3.Lambda). The read
+  # is authorized by the same Authorize plug as a plain GET, and conditional
+  # preconditions are evaluated on the SOURCE object before any transform runs.
+  # A transform changes the bytes, so the response is chunked with no
+  # content-length/etag, and Range is ignored (transforms serve the full object).
+  defp transform_object(conn, bucket, key, name) do
+    case Lambda.lookup(name) do
+      :error ->
+        send_xml(
+          conn,
+          400,
+          XML.error(
+            "InvalidArgument",
+            "Unknown transform #{inspect(name)}.",
+            conn.request_path
+          )
+        )
+
+      {:ok, module} ->
+        case Coordinator.locate_repair(bucket, key) do
+          {:ok, meta, _node} ->
+            case Conditional.evaluate_read(conn.req_headers, meta) do
+              :ok -> run_transform(conn, bucket, key, meta, module, name)
+              :not_modified -> not_modified(conn, meta)
+              :precondition_failed -> precondition_failed(conn)
+            end
+
+          :not_found ->
+            send_xml(
+              conn,
+              404,
+              XML.error("NoSuchKey", "The specified key does not exist.", conn.request_path)
+            )
+        end
+    end
+  end
+
+  defp run_transform(conn, bucket, key, meta, module, name) do
+    case Coordinator.stream_object(bucket, key) do
+      {:ok, stream} ->
+        ctx = %{bucket: bucket, key: key, meta: meta, params: conn.query_params}
+
+        conn
+        |> put_resp_header("content-type", meta.content_type)
+        |> put_resp_header("last-modified", http_date(meta.last_modified))
+        |> put_resp_header("x-amz-transform", name)
+        |> merge_resp_headers(Lambda.response_headers(module, ctx))
+        |> send_chunked(200)
+        |> then(&Lambda.run(stream, module, ctx, &1))
+
+      _ ->
+        send_resp(conn, 500, "")
     end
   end
 

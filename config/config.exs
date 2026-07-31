@@ -11,6 +11,12 @@ config :logger, level: :info
 # OTEL_EXPORTER_OTLP_ENDPOINT is set.
 config :opentelemetry, traces_exporter: :none, sampler: :always_off
 
+# Object-read transforms ("Lambda"): name => module registry for
+# GET /:bucket/*key?transform=<name>. The built-in gzip is read-only and safe to
+# enable by default; operators add their own trusted modules here. See
+# AetherS3.Lambda and docs/transforms.md.
+config :aether_s3, :transforms, %{"gzip" => AetherS3.Lambda.Gzip}
+
 # Test environment: isolate data on disk and skip SigV4 so router tests can
 # exercise S3 semantics directly. Auth correctness has dedicated unit tests
 # (test/aether_s3/auth/sigv4_test.exs) against the AWS reference vector.

@@ -608,4 +608,78 @@ defmodule AetherS3.RouterTest do
       assert conn(:put, "/valid-name-#{n}", "") |> call() |> Map.get(:status) == 200
     end
   end
+
+  describe "object transforms (?transform=)" do
+    defmodule Upcase do
+      @behaviour AetherS3.Lambda.Transform
+      @impl true
+      def transform(stream, _ctx), do: Stream.map(stream, &String.upcase/1)
+    end
+
+    setup do
+      prev = Application.get_env(:aether_s3, :transforms)
+      # Keep the built-in gzip and add a test-only upcase transform.
+      Application.put_env(
+        :aether_s3,
+        :transforms,
+        Map.put(prev || %{}, "upcase", Upcase)
+      )
+
+      on_exit(fn ->
+        case prev do
+          nil -> Application.delete_env(:aether_s3, :transforms)
+          v -> Application.put_env(:aether_s3, :transforms, v)
+        end
+      end)
+
+      :ok
+    end
+
+    test "runs a registered transform over the object bytes", %{bucket: bucket} do
+      call(conn(:put, "/#{bucket}"))
+      assert text_put("/#{bucket}/note.txt", "hello world").status == 200
+
+      resp = call(conn(:get, "/#{bucket}/note.txt?transform=upcase"))
+      assert resp.status == 200
+      assert resp.resp_body == "HELLO WORLD"
+      assert get_resp_header(resp, "x-amz-transform") == ["upcase"]
+    end
+
+    test "gzip transform sets content-encoding and gunzips to the original", %{bucket: bucket} do
+      call(conn(:put, "/#{bucket}"))
+      original = String.duplicate("compress me. ", 500)
+      assert text_put("/#{bucket}/big.txt", original).status == 200
+
+      resp = call(conn(:get, "/#{bucket}/big.txt?transform=gzip"))
+      assert resp.status == 200
+      assert get_resp_header(resp, "content-encoding") == ["gzip"]
+      assert :zlib.gunzip(resp.resp_body) == original
+    end
+
+    test "an unknown transform is 400 InvalidArgument", %{bucket: bucket} do
+      call(conn(:put, "/#{bucket}"))
+      assert text_put("/#{bucket}/note.txt", "x").status == 200
+
+      resp = call(conn(:get, "/#{bucket}/note.txt?transform=nope"))
+      assert resp.status == 400
+      assert resp.resp_body =~ "InvalidArgument"
+    end
+
+    test "a transform on a missing key is 404", %{bucket: bucket} do
+      call(conn(:put, "/#{bucket}"))
+      resp = call(conn(:get, "/#{bucket}/ghost.txt?transform=upcase"))
+      assert resp.status == 404
+      assert resp.resp_body =~ "NoSuchKey"
+    end
+
+    test "no transform param serves the object unchanged", %{bucket: bucket} do
+      call(conn(:put, "/#{bucket}"))
+      assert text_put("/#{bucket}/note.txt", "as-is").status == 200
+
+      resp = call(conn(:get, "/#{bucket}/note.txt"))
+      assert resp.status == 200
+      assert resp.resp_body == "as-is"
+      assert get_resp_header(resp, "x-amz-transform") == []
+    end
+  end
 end

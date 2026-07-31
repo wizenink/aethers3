@@ -62,6 +62,7 @@ to run it locally or deploy it in front of a cluster.
 | [Configuration](docs/configuration.md) | Every environment variable, live log level, and the production TOML file. |
 | [Clustering](docs/clustering.md) | Discovery strategies, node name & cookie, ports, LAN/Proxmox deploys, supervision & control-plane self-healing. |
 | [Observability](docs/observability.md) | Health/readiness/metrics/cluster endpoints and the Prometheus + Grafana showcase. |
+| [Object transforms](docs/transforms.md) | "Lambda"-style read-side transforms (`?transform=`), the built-in gzip, writing/registering your own. |
 | [Web console](docs/console.md) | The `aether_console` UI — live cluster/replica-flow view, bucket & identity management, config, running it, security posture. |
 | [Development](docs/development.md) | Building, releases, and the unit + end-to-end test suites. |
 
@@ -80,7 +81,8 @@ that also rebalances (migrates *and* sheds) on topology change, reaping of
 abandoned multipart uploads, **SigV4 authentication with per-bucket
 authorization (owner + grants + groups), a token-gated admin API for
 identities/groups, and optional in-app TLS**, Prometheus metrics + distributed
-tracing (OpenTelemetry) + health/readiness endpoints, and an end-to-end test
+tracing (OpenTelemetry) + health/readiness endpoints, "Lambda"-style read-side
+object transforms (`?transform=`, with a built-in gzip), and an end-to-end test
 suite (same-host, Docker, split-brain, rebalance, reaping, warp load) that runs
 in CI.
 

@@ -5,6 +5,7 @@ defmodule AetherS3.Replication.Coordinator do
   alias AetherS3.Storage.{BlobStore, Streamer}
   alias AetherS3.ObjectMeta.Store, as: ObjectMeta
   alias AetherS3.Replication.Receiver
+  alias AetherS3.Replication.BlobReader
   alias AetherS3.Replication.VersionVector
   alias AetherS3.Replication.Conflict
   alias AetherS3.Storage.Multipart
@@ -86,6 +87,51 @@ defmodule AetherS3.Replication.Coordinator do
 
   defp source_segments(bucket, key, %{size: size}, node) do
     {:ok, [{node, bucket, key, size}]}
+  end
+
+  @doc """
+  Stream an object's bytes as a lazy `Enumerable` of binary chunks, reassembling a
+  multipart manifest from its parts (each read from whichever node holds it).
+  Returns `{:ok, stream}` | `:not_found` | `{:error, :missing_part}`.
+
+  Reads lazily a chunk at a time (local `File.stream!`, remote via `BlobReader`
+  over `:erpc`), so a large object is never materialized in full — suitable for
+  piping into a transform or an upload.
+  """
+  def stream_object(bucket, key) do
+    case locate(bucket, key) do
+      {:ok, meta, node} ->
+        case source_segments(bucket, key, meta, node) do
+          {:ok, segments} -> {:ok, Stream.flat_map(segments, &segment_stream/1)}
+          err -> err
+        end
+
+      :not_found ->
+        :not_found
+    end
+  end
+
+  defp segment_stream({node, bucket, key, _size}) when node == node() do
+    File.stream!(BlobStore.path(bucket, key), @chunk)
+  end
+
+  defp segment_stream({node, bucket, key, size}) do
+    Stream.resource(
+      fn -> 0 end,
+      fn pos ->
+        if pos >= size do
+          {:halt, pos}
+        else
+          length = min(@chunk, size - pos)
+
+          case :erpc.call(node, BlobReader, :read, [bucket, key, pos, length]) do
+            {:ok, data} when byte_size(data) > 0 -> {[data], pos + byte_size(data)}
+            _ -> {:halt, pos}
+          end
+        end
+      end,
+      fn _ -> :ok end
+    )
   end
 
   # Publish a staged blob as the object at bucket/key: replicate to W replicas
