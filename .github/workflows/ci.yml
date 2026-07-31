@@ -182,6 +182,40 @@ jobs:
       - name: Run conditional-requests e2e
         run: bash test/e2e/conditional.sh
 
+  e2e-transform:
+    name: E2E (object transforms)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Elixir/OTP
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29"
+          elixir-version: "1.20"
+
+      - name: Cache deps and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: ${{ runner.os }}-mix-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-mix-
+
+      - name: Install dependencies
+        run: mix deps.get
+
+      - name: Verify S3 client (aws-cli)
+        run: aws --version
+
+      # Streams a single-blob and a multipart (manifest) object through the built-in
+      # gzip transform over a real socket, asserting the wire headers and a gunzip
+      # round-trip — the live path Plug.Test can't cover — plus 400 on an unknown name.
+      - name: Run object-transform e2e
+        run: bash test/e2e/transform.sh
+
   e2e-docker:
     name: E2E (docker cluster)
     runs-on: ubuntu-latest
